@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ติดตามความแล้งเชิงพื้นที่</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>ติดตามความแล้งเชิงพื้นที่</h1>
+      <p class="sub">เลือกจังหวัด ลุ่มน้ำหลัก หรือลุ่มน้ำย่อย แล้วคำนวณดัชนีความแล้ง (SPI, ฝนเทียบค่าปกติ, ความชื้นในดิน) บนแผนที่ความแล้งของ Windy และดูภาพดาวเทียมบน Zoom Earth</p>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card">
+      <div class="card-head">
+        <h2>แผนที่ Windy</h2>
+        <div class="ctl">
+          <label for="wd-layer">ชั้นข้อมูล</label>
+          <select id="wd-layer">
+            <optgroup label="ความแล้ง (CzechGlobe)">
+              <option value="drought40" selected>ความรุนแรงความแล้ง 0–40 ซม.</option>
+              <option value="drought100">ความรุนแรงความแล้ง 0–100 ซม.</option>
+              <option value="moistureAnom40">ความชื้นดินผิดปกติ 0–40 ซม.</option>
+              <option value="moistureAnom100">ความชื้นดินผิดปกติ 0–100 ซม.</option>
+              <option value="soilMoisture40">ความชื้นในดิน 0–40 ซม.</option>
+              <option value="soilMoisture100">ความชื้นในดิน 0–100 ซม.</option>
+            </optgroup>
+            <optgroup label="ไฟป่า">
+              <option value="fwi">ดัชนีอากาศเสี่ยงไฟ (FWI)</option>
+              <option value="dfm10h">ความชื้นเชื้อเพลิงแห้ง (10 ชม.)</option>
+            </optgroup>
+            <optgroup label="อากาศ (ECMWF)">
+              <option value="rainAccu">ฝนสะสม</option>
+              <option value="rain">ฝน/ฟ้าร้อง</option>
+              <option value="temp">อุณหภูมิ</option>
+              <option value="rh">ความชื้นสัมพัทธ์</option>
+              <option value="dewpoint">จุดน้ำค้าง</option>
+              <option value="wind">ลม</option>
+              <option value="clouds">เมฆ</option>
+            </optgroup>
+          </select>
+          <button class="btn" type="button" id="wd-fit">ซูมไปพื้นที่</button>
+          <button class="btn" type="button" id="wd-lock" aria-pressed="true">ปลดล็อกแผนที่</button>
+          <a class="btn" id="wd-open" target="_blank" rel="noopener">เปิด Windy ↗</a>
+        </div>
+      </div>
+      <div class="vt-wrap" id="vt-wrap">
+        <iframe id="vt-frame" title="แผนที่ความแล้ง Windy" allow="fullscreen"></iframe>
+        <svg class="vt-boundary" id="vt-boundary" aria-hidden="true"></svg>
+        <div class="vt-shield" id="vt-shield" title="คลิกบนแผนที่เพื่อเลือก/ยกเลิกพื้นที่"></div>
+        <div class="vt-tip" id="vt-tip" hidden></div>
+      </div>
+      <div class="vt-layers" role="group" aria-label="ขอบเขตที่แสดง">
+        <label><input type="checkbox" data-ctx="province" checked><i class="sw-line province"></i>ขอบจังหวัดทั้งหมด</label>
+        <label><input type="checkbox" data-ctx="main"><i class="sw-line main"></i>ลุ่มน้ำหลักทั้งหมด</label>
+        <label><input type="checkbox" data-ctx="sub"><i class="sw-line sub"></i>ลุ่มน้ำย่อยทั้งหมด</label>
+        <label><input type="checkbox" id="show-fill" checked>ระบายสีพื้นที่ตามดัชนี</label>
+        <label><input type="checkbox" id="show-lbl" checked>ชื่อพื้นที่</label>
+      </div>
+      <div class="ze-bar">
+        <span class="ze-title">Zoom Earth</span>
+        <select id="ze-layer" aria-label="ชั้นข้อมูล Zoom Earth">
+          <option value="satellite" selected>ภาพดาวเทียม (ล่าสุด)</option>
+          <option value="satellite-hd">ภาพดาวเทียม HD (รายวัน)</option>
+          <option value="radar">เรดาร์ฝน</option>
+          <option value="precipitation">ฝน (พยากรณ์)</option>
+          <option value="temperature">อุณหภูมิ</option>
+          <option value="humidity">ความชื้นสัมพัทธ์</option>
+          <option value="wind-speed">ลม</option>
+        </select>
+        <label><input type="checkbox" id="ze-fires" checked> จุดความร้อน/ไฟป่า</label>
+        <a class="btn" id="ze-open" target="_blank" rel="noopener">เปิดพื้นที่นี้ใน Zoom Earth ↗</a>
+        <span class="hint" style="margin:0">Zoom Earth ไม่อนุญาตให้ฝังในหน้าเว็บอื่น จึงเปิดในแท็บใหม่ที่ตำแหน่งเดียวกัน</span>
+      </div>
+      <p class="hint">คลิกบนแผนที่เพื่อเลือกพื้นที่ตามประเภทที่กรองไว้ · แผนที่ถูกล็อกไว้ให้เส้นขอบเขตตรงตำแหน่ง กด "ปลดล็อกแผนที่" เพื่อเลื่อน/ซูมเองหรือคลิกดูค่าบน Windy (เส้นจะซ่อนระหว่างนั้น) · ยังเลื่อนแถบวันที่ใต้แผนที่ได้ ชั้นความแล้งของ Windy เป็นค่ารายวันจากแบบจำลอง CzechGlobe (~9 กม.) รวมพยากรณ์ล่วงหน้า</p>
+    </section>
+
+    <aside class="side">
+      <section class="card" aria-labelledby="area-title">
+        <div class="card-head" style="margin:0">
+          <h2 id="area-title">เลือกพื้นที่</h2>
+          <span class="hint" id="nl-count" style="margin:0"></span>
+        </div>
+        <div class="list-tools">
+          <div class="nl-search" id="nl-search">
+            <input type="search" id="nl-q" placeholder="ค้นหาชื่อจังหวัด / ลุ่มน้ำ / รหัส" aria-label="ค้นหาพื้นที่" autocomplete="off" spellcheck="false">
+            <span class="nl-filter" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 3h12l-4.6 5.4V13l-2.8 1.2V8.4z"/></svg></span>
+            <select id="nl-kind" aria-label="กรองประเภทขอบเขต" title="กรองประเภทขอบเขต">
+              <option value="province">จังหวัด</option>
+              <option value="main">ลุ่มน้ำหลัก</option>
+              <option value="sub">ลุ่มน้ำย่อย</option>
+              <option value="all">ทั้งหมด</option>
+            </select>
+          </div>
+        </div>
+        <div class="kind-tabs" id="kind-tabs" role="group" aria-label="ประเภทขอบเขต">
+          <button type="button" data-kind="province" aria-pressed="true">จังหวัด</button>
+          <button type="button" data-kind="main" aria-pressed="false">ลุ่มน้ำหลัก</button>
+          <button type="button" data-kind="sub" aria-pressed="false">ลุ่มน้ำย่อย</button>
+          <button type="button" data-kind="all" aria-pressed="false">ทั้งหมด</button>
+        </div>
+        <div class="list-box"><div class="nl" id="nl" role="listbox" aria-multiselectable="true" tabindex="-1"></div></div>
+        <div class="row"><span>พื้นที่ที่เลือก</span><button class="btn" type="button" id="sel-clear">ล้างทั้งหมด</button></div>
+        <div class="chips" id="chips"></div>
+      </section>
+    </aside>
+  </main>
+
+  <main class="grid one">
+    <section class="card" aria-labelledby="calc-title">
+      <div class="card-head">
+        <h2 id="calc-title">ดัชนีความแล้งเชิงพื้นที่</h2>
+        <span class="status" id="status" aria-live="polite"></span>
+      </div>
+      <div class="calc-bar">
+        <span class="grp"><label for="d-end">ประเมิน ณ วันที่</label><input type="date" id="d-end"><button class="btn" type="button" id="d-latest" title="วันล่าสุดที่มีข้อมูลครบ (NASA POWER ล่าช้าราว 5–7 วัน)">ล่าสุด</button></span>
+        <span class="grp"><label for="win">ช่วงสะสม</label>
+          <select id="win">
+            <option value="30">30 วัน (SPI-1)</option>
+            <option value="90" selected>90 วัน (SPI-3)</option>
+            <option value="180">180 วัน (SPI-6)</option>
+            <option value="365">365 วัน (SPI-12)</option>
+          </select>
+        </span>
+        <span class="grp"><label for="ref">ช่วงค่าปกติ</label>
+          <select id="ref">
+            <option value="1991-2020" selected>1991–2020</option>
+            <option value="1981-2010">1981–2010</option>
+            <option value="2001-2020">2001–2020</option>
+          </select>
+        </span>
+        <span class="grp"><label for="map-idx">สีบนแผนที่</label>
+          <select id="map-idx">
+            <option value="spi" selected>SPI</option>
+            <option value="pctRoot">ความชื้นดินชั้นราก (เปอร์เซ็นไทล์)</option>
+            <option value="pctTop">ความชื้นดินผิวดิน (เปอร์เซ็นไทล์)</option>
+            <option value="pon">ฝน % ของค่าปกติ</option>
+          </select>
+        </span>
+        <button class="btn primary" type="button" id="calc">คำนวณพื้นที่ที่เลือก</button>
+        <button class="btn" type="button" id="calc-all" title="คำนวณทุกพื้นที่ของประเภทที่กรองอยู่ แล้วระบายสีทั้งแผนที่">คำนวณทุกพื้นที่ของประเภทนี้</button>
+        <button class="btn" type="button" id="csv" disabled>ดาวน์โหลด CSV</button>
+      </div>
+
+      <div class="kpis" id="kpis"></div>
+      <div class="chart" id="chart">
+        <svg id="chart-svg" role="img" aria-label="กราฟ SPI และความชื้นในดิน 12 เดือน"></svg>
+        <div class="chart-tip" id="chart-tip" hidden></div>
+      </div>
+      <div class="legend" id="chart-legend" hidden>
+        <span><i style="background:#e8590c"></i>SPI ติดลบ (แห้งกว่าปกติ)</span>
+        <span><i style="background:#1c7ed6"></i>SPI บวก (ชื้นกว่าปกติ)</span>
+        <span><i style="background:#2f9e44;height:2px"></i>ความชื้นดินชั้นราก</span>
+        <span><i style="background:color-mix(in srgb,#868e96 30%,transparent)"></i>ช่วงปกติ (เปอร์เซ็นไทล์ 10–90) และค่ามัธยฐาน</span>
+        <span>คลิกกราฟเพื่อประเมิน ณ วันนั้น</span>
+      </div>
+      <div class="table-wrap"><table id="summary"></table></div>
+      <div class="scale" id="map-scale"></div>
+      <p class="hint"><b>วิธีคำนวณ</b> · ดึงข้อมูลรายวันจาก <b>NASA POWER</b> (ฝน PRECTOTCORR และความชื้นในดิน GWETROOT/GWETTOP จาก MERRA-2/GEOS-IT กริด 0.5°×0.625°) ทุกช่องกริดที่ทับขอบเขต แล้วเฉลี่ยถ่วงตามสัดส่วนพื้นที่ของช่องที่อยู่ในขอบเขต ·
+        <b>SPI</b>: ฝนสะสม N วันสิ้นสุดวันประเมิน เทียบกับฝนสะสมช่วงเดียวกันของทุกปีในช่วงค่าปกติ ปรับเข้าการแจกแจงแกมมา (รวมโอกาสฝนเป็นศูนย์) แล้วแปลงเป็นค่ามาตรฐาน (McKee et al., 1993) ·
+        <b>เปอร์เซ็นไทล์ความชื้นดิน</b>: เทียบค่าวันประเมินกับค่าช่วง ±7 วันของวันเดียวกันทุกปีในช่วงค่าปกติ แบ่งระดับแบบ U.S. Drought Monitor (D0 ≤30, D1 ≤20, D2 ≤10, D3 ≤5, D4 ≤2) ·
+        <b>วันแล้งติดต่อกัน</b>: จำนวนวันล่าสุดที่ฝนเฉลี่ยเชิงพื้นที่ &lt; 1 มม. · ข้อมูลที่ดึงแล้วจำไว้ในหน้าเว็บ เปลี่ยนวันที่/ช่วงสะสมไม่ต้องดึงใหม่</p>
+      <p class="hint">ที่มา: <a href="https://power.larc.nasa.gov/" target="_blank" rel="noopener">NASA POWER</a> · แผนที่ <a href="https://www.windy.com/" target="_blank" rel="noopener">Windy</a> (ชั้นความแล้ง CzechGlobe) · <a href="https://zoom.earth/" target="_blank" rel="noopener">Zoom Earth</a> · ขอบเขตลุ่มน้ำหลัก/ลุ่มน้ำย่อย สทนช. (ONWR) · ขอบเขตจังหวัด</p>
+    </section>
+  </main>
+
+  <footer>ค่าที่ได้เป็นการประมาณจากข้อมูลวิเคราะห์ซ้ำ/ดาวเทียมความละเอียดหยาบ ใช้เพื่อการติดตามเบื้องต้น ข้อมูลทางการให้ยึดตามกรมอุตุนิยมวิทยา กรมชลประทาน และกรมป้องกันและบรรเทาสาธารณภัย</footer>
+
+  <script src="data/boundaries.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
