@@ -114,7 +114,7 @@
     }
     return { color: c[c.length - 1][1], name: c[c.length - 1][2] };
   }
-  const MAP_IDX = { spi: ['spi', 'spi'], pctRoot: ['pct', 'pctRoot'], pctTop: ['pct', 'pctTop'], pon: ['pon', 'pon'] };
+  const MAP_IDX = { om40: ['pct', 'p40'], om100: ['pct', 'p100'], spi: ['spi', 'spi'], pctRoot: ['pct', 'pctRoot'], pctTop: ['pct', 'pctTop'], pon: ['pon', 'pon'] };
   const mapIdx = () => MAP_IDX[$('map-idx').value];
   const mapVal = (r) => (r ? r[mapIdx()[1]] : null);
   const badge = (type, v, unit) => { const c = classOf(type, v); return c ? `<span class="badge" style="--c:${c.color}" title="${esc(c.name)}">${type === 'spi' ? fmtS(v) : fmt(v, IDX[type].d) + (unit ?? IDX[type].unit ?? '')}</span>` : '<span class="badge none">–</span>'; };
@@ -261,7 +261,10 @@
       tip.style.top = ev.clientY - rect.top + 'px';
       const r = hit && results.get(hit.id);
       let extra = '';
-      if (r) { const c = classOf('spi', r.spi); extra = ` · SPI-${r.N} ${fmtS(r.spi)}${c ? ` (${c.name})` : ''} · ดินชั้นราก P${fmt(r.pctRoot, 0)}`; }
+      if (r) {
+        const c = classOf('spi', r.spi), c4 = classOf('pct', r.p40);
+        extra = ` · SPI-${r.N} ${fmtS(r.spi)}${c ? ` (${c.name})` : ''}` + (r.p40 === r.p40 && r.p40 != null ? ` · ดิน 0–40 ซม. P${fmt(r.p40, 0)}${c4 ? ` (${c4.name})` : ''}` : ` · ดินชั้นราก P${fmt(r.pctRoot, 0)}`);
+      }
       tip.textContent = hit ? `${KIND_LABEL[hit.kind]} ${hit.name}${extra}` : `${lat.toFixed(3)}, ${lon.toFixed(3)}`;
     });
   });
@@ -555,7 +558,9 @@
       latest = dstr(Math.min(...lasts));
       if (!dEnd.value || dEnd.value > latest || dEnd.value === prevLatest) dEnd.value = latest;
       evaluate();
-      setStatus(`คำนวณแล้ว ${ids.length.toLocaleString('th-TH')} พื้นที่${all ? ` (${KIND_LABEL[all]}ทั้งหมด)` : ''} · ข้อมูลล่าสุดครบถึง ${thDate(latest, true)} · NASA POWER`);
+      baseStatus = `คำนวณแล้ว ${ids.length.toLocaleString('th-TH')} พื้นที่${all ? ` (${KIND_LABEL[all]}ทั้งหมด)` : ''} · NASA POWER ครบถึง ${thDate(latest, true)}`;
+      setStatus(baseStatus);
+      await omRun(ids, !!all);
     } catch (err) {
       if (seq === calcSeq) setStatus(`ดึงข้อมูลไม่สำเร็จ: ${err.message}`, true);
     } finally {
@@ -571,7 +576,10 @@
       let e = dnum(dEnd.value || latest) - S.s;
       if (e > S.last) e = S.last;
       if (e < 0) continue;
-      results.set(id, { ...evalAt(S, e, N, ref), N, ref: ref.join('–'), n: S.n });
+      const res = { ...evalAt(S, e, N, ref), N, ref: ref.join('–'), n: S.n };
+      const so = soilRes.get(id);
+      if (so && so.omE === soilDate() && so.omRef === refSel.value) Object.assign(res, so);
+      results.set(id, res);
     }
     renderList(); draw(); renderResults(); renderScale();
   }
@@ -580,14 +588,237 @@
     const k = state.kind === 'all' ? 'province' : state.kind;
     calc(AREAS.filter((a) => a.kind === k).map((a) => a.id), k);
   });
-  dEnd.addEventListener('change', () => { if (series.size) evaluate(); });
+  dEnd.addEventListener('change', () => { if (series.size) { evaluate(); omAgain(); } });
   winSel.addEventListener('change', () => { if (series.size) evaluate(); });
   refSel.addEventListener('change', () => {
     if (!series.size) return;
     const ids = [...series.keys()];
-    if ([...series.values()].some((S) => S.sy !== fetchStartYear())) calc(ids); else evaluate();
+    if ([...series.values()].some((S) => S.sy !== fetchStartYear())) calc(ids); else { evaluate(); omAgain(); }
   });
-  $('d-latest').addEventListener('click', () => { if (latest) { dEnd.value = latest; evaluate(); } else if (state.selected.length) calc(state.selected.slice()); });
+  $('d-latest').addEventListener('click', () => { if (latest) { dEnd.value = latest; evaluate(); omAgain(); } else if (state.selected.length) calc(state.selected.slice()); });
+  $('d-today').addEventListener('click', () => { dEnd.value = today; if (series.size) { evaluate(); omAgain(); } else if (state.selected.length) calc(state.selected.slice()); });
+
+  // ---------- Open-Meteo: ความชื้นดิน ERA5-Land 0.1° + พยากรณ์ ECMWF IFS ----------
+  // ค่าปกติ: หน้าต่าง ±7 วันรอบวันประเมินของทุกปีในช่วงค่าปกติ (ขอทีละปี ปีละ 15 วัน ≈ 1 call ต่อจุด)
+  // ช่วงล่าสุด: ERA5-Land (ล่าช้าราว 5–6 วัน) ต่อด้วย ECMWF IFS (วิเคราะห์ + พยากรณ์ 10 วัน)
+  //   ปรับไบแอสของ IFS ด้วยค่าเฉลี่ยผลต่าง ERA5-Land − IFS ในช่วงวันที่มีทั้งสองแหล่ง
+  const OM_ARCH = 'https://archive-api.open-meteo.com/v1/archive', OM_FC = 'https://api.open-meteo.com/v1/forecast';
+  const OM_VARS = ['soil_moisture_0_to_7cm_mean', 'soil_moisture_7_to_28cm_mean', 'soil_moisture_28_to_100cm_mean'];
+  const OM_HW = 7, OM_BACK = 21, OM_FDAYS = 10, OM_BATCH = 50, OM_BUDGET = 4000;
+  const omOn = $('om-on');
+  let baseStatus = '';
+  // ชั้น 0–7, 7–28, 28–100 ซม. → ค่าเฉลี่ยถ่วงความหนา 0–40 และ 0–100 ซม. (แบบเดียวกับชั้น 0–40/0–100 ซม. ใน Windy)
+  const depthMix = (a, b, c) => (a == null || b == null || c == null ? [NaN, NaN] : [(7 * a + 21 * b + 12 * c) / 40, (7 * a + 21 * b + 72 * c) / 100]);
+
+  // ช่องกริด ERA5-Land 0.1° ที่ทับขอบเขต (น้ำหนัก = สัดส่วนพื้นที่ในช่อง)
+  function omCells(a) {
+    if (a.omCells) return a.omCells;
+    const [x0, y0, x1, y1] = a.bbox;
+    const aDeg = a.km2 / (111.32 * 111.32 * Math.cos((((y0 + y1) / 2) * Math.PI) / 180));
+    const s = Math.max(0.003, Math.sqrt(aDeg / 3000));
+    const cnt = new Map(); let n = 0;
+    const add = (x, y) => { const k = Math.round(y * 10) + ',' + Math.round(x * 10); cnt.set(k, (cnt.get(k) || 0) + 1); n++; };
+    for (let x = x0 + s / 2; x < x1; x += s) for (let y = y0 + s / 2; y < y1; y += s) if (inside(a, x, y)) add(x, y);
+    if (!n) add(a.label[0], a.label[1]);
+    return (a.omCells = [...cnt].map(([k, c]) => { const [i, j] = k.split(',').map(Number); return { i, j, w: c / n }; }));
+  }
+  // ยุบช่องเป็นกลุ่มไม่เกิน K จุด เพื่อประหยัดโควตา (จุดตัวแทน = ช่องที่ใกล้จุดศูนย์ถ่วงของกลุ่ม น้ำหนัก = ผลรวมของกลุ่ม)
+  function omPoints(a, K) {
+    a.omPts = a.omPts || {};
+    if (a.omPts[K]) return a.omPts[K];
+    const cells = omCells(a);
+    let groups;
+    for (let g = 1; ; g++) {
+      const m = new Map();
+      for (const c of cells) { const k = Math.floor(c.i / g) + ',' + Math.floor(c.j / g); if (!m.has(k)) m.set(k, []); m.get(k).push(c); }
+      if (m.size <= K || g > 100) { groups = [...m.values()]; break; }
+    }
+    return (a.omPts[K] = groups.map((cs) => {
+      const w = cs.reduce((s, c) => s + c.w, 0), ci = cs.reduce((s, c) => s + c.i * c.w, 0) / w, cj = cs.reduce((s, c) => s + c.j * c.w, 0) / w;
+      let best = cs[0], bd = Infinity;
+      for (const c of cs) { const d = (c.i - ci) ** 2 + (c.j - cj) ** 2; if (d < bd) { bd = d; best = c; } }
+      return { k: best.i + ',' + best.j, lat: best.i / 10, lon: best.j / 10, w };
+    }));
+  }
+
+  // แคช: หน้าต่างค่าปกติเก็บใน localStorage (ไม่เปลี่ยนแล้ว) · ช่วงล่าสุด/พยากรณ์เก็บในหน่วยความจำเฉพาะวันนี้
+  const omMem = new Map(); // `${จุด}|${ปี}|${เดือน-วัน}` -> { s, a: 0–40[], b: 0–100[] }
+  const omRecent = new Map(); // จุด -> { s, a, b, eraLast }
+  const LS = 'om1|';
+  const lsGet = (k) => { try { const v = localStorage.getItem(LS + k); return v ? JSON.parse(v) : null; } catch { return null; } };
+  function lsSet(k, v) {
+    try { localStorage.setItem(LS + k, JSON.stringify(v)); } catch {
+      try { for (let i = localStorage.length - 1; i >= 0; i--) { const x = localStorage.key(i); if (x && x.startsWith(LS)) localStorage.removeItem(x); } } catch {}
+    }
+  }
+  const r3 = (v) => (v === v ? Math.round(v * 1000) / 1000 : null);
+  const unNull = (arr) => Float32Array.from(arr, (v) => (v == null ? NaN : v));
+  function omWin(pk, y, md, cur) {
+    const k = `${pk}|${y}|${md}`;
+    if (omMem.has(k)) return omMem.get(k);
+    if (cur) return null; // ปีปัจจุบันยังอัปเดตได้ ไม่อ่านจาก localStorage
+    const v = lsGet(k);
+    if (!v) return null;
+    const o = { s: v.s, a: unNull(v.a), b: unNull(v.b) };
+    omMem.set(k, o);
+    return o;
+  }
+
+  // คำขอ Open-Meteo พร้อมคุมอัตรา (อ่าน x-ratelimit-* ที่ API ส่งกลับ)
+  let omRemain = 600, omReset = 0;
+  async function omGet(base, params, pts, cost, onWait) {
+    const q = new URLSearchParams({ ...params, latitude: pts.map((p) => p.lat.toFixed(1)).join(','), longitude: pts.map((p) => p.lon.toFixed(1)).join(','), daily: OM_VARS.join(','), timezone: 'Asia/Bangkok' });
+    for (let attempt = 0; ; attempt++) {
+      const now = Date.now() / 1000;
+      if (omRemain < cost + 5 && omReset > now) { onWait?.(Math.ceil(omReset - now)); await sleep((omReset - now + 1) * 1000); omRemain = 600; }
+      let r;
+      try { r = await fetch(`${base}?${q}`); } catch (e) { if (attempt < 3) { await sleep(3000 * (attempt + 1)); continue; } throw e; }
+      const rem = r.headers.get('x-ratelimit-remaining'), rs = r.headers.get('x-ratelimit-reset');
+      if (rem != null) omRemain = +rem;
+      if (rs != null) omReset = +rs;
+      if (r.ok) { const j = await r.json(); return Array.isArray(j) ? j : [j]; }
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 429 && attempt < 3 && !/daily|hourly|monthly/i.test(j.reason || '')) { onWait?.(60); await sleep(60000); continue; }
+      if (r.status >= 500 && attempt < 3) { await sleep(5000 * (attempt + 1)); continue; }
+      throw new Error(`Open-Meteo ${r.status}${j.reason ? ': ' + j.reason : ''}`);
+    }
+  }
+  const mixLoc = (loc) => {
+    const d = loc.daily || {}, L = OM_VARS.map((v) => d[v] || []), n = (d.time || []).length;
+    const a = new Float32Array(n), b = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const [x, y] = depthMix(L[0][i], L[1][i], L[2][i]); a[i] = x; b[i] = y; }
+    return { s: n ? dnum(d.time[0]) : 0, a, b };
+  };
+
+  const soilRes = new Map(); // id -> ผลความชื้นดิน Open-Meteo ณ วันประเมิน
+  let omSeq = 0, omT = 0;
+  const soilDate = () => { const d = dEnd.value || latest || today; return d > today ? today : d; };
+  const omAgain = () => {
+    clearTimeout(omT);
+    const ids = [...series.keys()].filter((id) => soilRes.has(id) || state.selected.includes(id));
+    if (ids.length) omT = setTimeout(() => omRun(ids, ids.length > 30).then(() => setStatus(baseStatus + omNote)), 600);
+  };
+  let omNote = '';
+
+  async function omRun(ids, all) {
+    omNote = '';
+    if (!omOn.checked || !ids.length) return;
+    const seq = ++omSeq, Ed = soilDate(), E = dnum(Ed), md = Ed.slice(5), yE = +Ed.slice(0, 4), T = dnum(today), ref = refSel.value;
+    const [r0, r1] = refYears(), years = [];
+    for (let y = r0; y <= r1; y++) years.push(y);
+    if (!years.includes(yE)) years.push(yE);
+    const needRecent = E + OM_HW >= T - OM_BACK + 1;
+    const span = (y) => { const c = sameDay(Ed, y); return [c - OM_HW, Math.min(c + OM_HW, T)]; };
+    // วางแผนคำขอ: ลดจำนวนจุดต่อพื้นที่ (6 → 3 → 1) จนอยู่ในงบโควตาต่อรอบ
+    let plan = null;
+    for (const K of all ? [3, 1] : [6, 3, 1]) {
+      const pts = new Map();
+      for (const id of ids) for (const p of omPoints(byId.get(id), K)) pts.set(p.k, p);
+      const P = [...pts.values()], jobs = [];
+      for (const y of years) {
+        const [s, e] = span(y), miss = P.filter((p) => !omWin(p.k, y, md, y === yE));
+        for (let i = 0; i < miss.length; i += OM_BATCH) jobs.push({ t: 'win', y, s, e, pts: miss.slice(i, i + OM_BATCH), cost: Math.min(OM_BATCH, miss.length - i) * Math.max(1, (e - s + 1) / 14) });
+      }
+      if (needRecent) {
+        const miss = P.filter((p) => !omRecent.has(p.k));
+        for (let i = 0; i < miss.length; i += OM_BATCH) {
+          const chunk = miss.slice(i, i + OM_BATCH);
+          jobs.push({ t: 'era', pts: chunk, cost: chunk.length * ((OM_BACK + 1) / 14) }, { t: 'fc', pts: chunk, cost: chunk.length });
+        }
+      }
+      const cost = jobs.reduce((s, j) => s + j.cost, 0);
+      if (cost <= OM_BUDGET) { plan = { K, jobs, cost }; break; }
+    }
+    if (!plan) {
+      omNote = ` · ข้ามความชื้นดิน Open-Meteo: ${ids.length.toLocaleString('th-TH')} พื้นที่ใช้โควตาเกิน ${OM_BUDGET.toLocaleString('th-TH')} calls ต่อรอบ (เลือกเฉพาะพื้นที่ที่สนใจแทน)`;
+      setStatus(baseStatus + omNote, true);
+      return;
+    }
+    const era = new Map(), fc = new Map();
+    let done = 0, next = 0;
+    const lbl = () => `${baseStatus} · Open-Meteo ความชื้นดิน ERA5-Land ${done}/${plan.jobs.length} คำขอ (~${Math.round(plan.cost).toLocaleString('th-TH')} calls)`;
+    if (plan.jobs.length) setStatus(lbl() + '…');
+    const onWait = (s) => { if (seq === omSeq) setStatus(`${lbl()} · รอโควตารายนาที ${s} วินาที…`); };
+    try {
+      const worker = async () => {
+        while (next < plan.jobs.length && seq === omSeq) {
+          const j = plan.jobs[next++];
+          if (j.t === 'win') {
+            const locs = await omGet(OM_ARCH, { models: 'era5_land', start_date: dstr(j.s), end_date: dstr(j.e) }, j.pts, j.cost, onWait);
+            j.pts.forEach((p, i) => {
+              const m = mixLoc(locs[i] || {}), o = { s: j.s, a: m.a, b: m.b };
+              const k = `${p.k}|${j.y}|${md}`;
+              omMem.set(k, o);
+              if (j.y !== yE || j.e < T - 15) lsSet(k, { s: j.s, a: Array.from(m.a, r3), b: Array.from(m.b, r3) });
+            });
+          } else if (j.t === 'era') {
+            const locs = await omGet(OM_ARCH, { models: 'era5_land', start_date: dstr(T - OM_BACK), end_date: today }, j.pts, j.cost, onWait);
+            j.pts.forEach((p, i) => era.set(p.k, mixLoc(locs[i] || {})));
+          } else {
+            const locs = await omGet(OM_FC, { models: 'ecmwf_ifs', past_days: OM_BACK, forecast_days: OM_FDAYS }, j.pts, j.cost, onWait);
+            j.pts.forEach((p, i) => fc.set(p.k, mixLoc(locs[i] || {})));
+          }
+          done++;
+          if (seq === omSeq) setStatus(lbl() + '…');
+        }
+      };
+      await Promise.all([worker(), worker()]);
+    } catch (err) {
+      if (seq === omSeq) { omNote = ` · ความชื้นดิน Open-Meteo ไม่สำเร็จ: ${err.message}`; setStatus(baseStatus + omNote, true); }
+      return;
+    }
+    if (seq !== omSeq) return;
+    // ต่อ ERA5-Land กับ IFS (ปรับไบแอส) เป็นอนุกรมช่วงล่าสุดของแต่ละจุด
+    for (const [k, F] of fc) {
+      const R = era.get(k); if (!R) continue;
+      const out = { s: F.s, eraLast: -Infinity };
+      for (const key of ['a', 'b']) {
+        const f = F[key], arr = new Float32Array(f.length);
+        let sum = 0, n = 0;
+        for (let i = 0; i < f.length; i++) { const ri = F.s + i - R.s, rv = ri >= 0 && ri < R[key].length ? R[key][ri] : NaN; if (rv === rv && f[i] === f[i]) { sum += rv - f[i]; n++; } }
+        const off = n ? sum / n : 0;
+        for (let i = 0; i < f.length; i++) {
+          const ri = F.s + i - R.s, rv = ri >= 0 && ri < R[key].length ? R[key][ri] : NaN;
+          arr[i] = rv === rv ? rv : f[i] + off;
+          if (rv === rv) out.eraLast = Math.max(out.eraLast, F.s + i);
+        }
+        out[key] = arr;
+      }
+      omRecent.set(k, out);
+    }
+    // ค่าเฉลี่ยถ่วงพื้นที่ ณ วัน D (key: a = 0–40, b = 0–100)
+    const ptVal = (p, D, key) => {
+      const R = needRecent && omRecent.get(p.k);
+      if (R) { const i = D - R.s; if (i >= 0 && i < R[key].length && R[key][i] === R[key][i]) return R[key][i]; }
+      const W = omWin(p.k, yE, md, true); if (!W) return NaN;
+      const i = D - W.s; return i >= 0 && i < W[key].length ? W[key][i] : NaN;
+    };
+    const areaMean = (pts, get) => { let s = 0, w = 0; for (const p of pts) { const v = get(p); if (v === v) { s += v * p.w; w += p.w; } } return w >= 0.6 ? s / w : NaN; };
+    const F = Math.min(E + 7, T + OM_FDAYS - 1);
+    for (const id of ids) {
+      const pts = omPoints(byId.get(id), plan.K), clim = { a: [], b: [] };
+      for (let y = r0; y <= r1; y++) {
+        const W = pts.map((p) => omWin(p.k, y, md, y === yE));
+        if (W.some((w) => !w)) continue;
+        for (let d = 0; d < W[0].a.length; d++) for (const key of ['a', 'b']) {
+          const v = areaMean(pts.map((p, i) => ({ ...p, v: W[i][key][d] })), (q) => q.v);
+          if (v === v) clim[key].push(v);
+        }
+      }
+      const x40 = areaMean(pts, (p) => ptVal(p, E, 'a')), x100 = areaMean(pts, (p) => ptVal(p, E, 'b'));
+      const f40 = F > E ? areaMean(pts, (p) => ptVal(p, F, 'a')) : NaN, f100 = F > E ? areaMean(pts, (p) => ptVal(p, F, 'b')) : NaN;
+      const eraLast = needRecent ? Math.min(...pts.map((p) => omRecent.get(p.k)?.eraLast ?? -Infinity)) : Infinity;
+      soilRes.set(id, {
+        omE: Ed, omRef: ref, omPts: pts.length, om40: x40, om100: x100, p40: pctRank(x40, clim.a), p100: pctRank(x100, clim.b),
+        omF: F > E ? dstr(F) : null, f40, f100, fp40: pctRank(f40, clim.a), fp100: pctRank(f100, clim.b),
+        omSrc: E > eraLast ? 'ECMWF IFS (ปรับไบแอสกับ ERA5-Land)' : 'ERA5-Land', omEraLast: isFinite(eraLast) ? dstr(eraLast) : null,
+      });
+    }
+    omNote = ` · ความชื้นดิน ERA5-Land/ECMWF (Open-Meteo) ณ ${thDate(Ed, true)}${plan.K < (all ? 3 : 6) ? ` · ลดเหลือ ≤${plan.K} จุด/พื้นที่เพื่อประหยัดโควตา` : ''}`;
+    setStatus(baseStatus + omNote);
+    evaluate();
+  }
+  omOn.addEventListener('change', () => { if (omOn.checked) omAgain(); else { soilRes.clear(); if (series.size) evaluate(); } });
 
   // ---------- แสดงผล ----------
   function renderScale() {
@@ -602,11 +833,17 @@
     const kpi = (l, v, n, c) => `<div class="kpi" style="border-left-color:${c || colorOf(state.active)}"><span class="lbl">${l}</span><span class="val">${v}</span><span class="note">${n}</span></div>`;
     if (r) {
       const cs = classOf('spi', r.spi), cr = classOf('pct', r.pctRoot), ct = classOf('pct', r.pctTop), cp = classOf('pon', r.pon);
+      const om = r.omE ? [
+        kpi(`ความชื้นดิน 0–40 ซม. · ${thDate(r.omE)}`, `P${fmt(r.p40, 0)}`, `${fmt(r.om40 * 100, 1)}% ปริมาตร · ${classOf('pct', r.p40)?.name || '–'} · ${esc(r.omSrc)}`, classOf('pct', r.p40)?.color),
+        kpi(`ความชื้นดิน 0–100 ซม. · ${thDate(r.omE)}`, `P${fmt(r.p100, 0)}`, `${fmt(r.om100 * 100, 1)}% ปริมาตร · ${classOf('pct', r.p100)?.name || '–'} · ${r.omPts} จุด ERA5-Land 0.1°`, classOf('pct', r.p100)?.color),
+        r.omF ? kpi(`แนวโน้ม 0–40 ซม. ถึง ${thDate(r.omF)}`, `P${fmt(r.fp40, 0)}`, `เปลี่ยน ${fmtS((r.f40 - r.om40) * 100, 1)} จุด% · ${classOf('pct', r.fp40)?.name || '–'} · ${r.omF > today ? 'พยากรณ์ ECMWF IFS' : r.omEraLast && r.omF <= r.omEraLast ? 'ERA5-Land' : 'วิเคราะห์ ECMWF IFS'}`, classOf('pct', r.fp40)?.color) : '',
+      ] : [];
       $('kpis').innerHTML = [
+        ...om,
         kpi(`SPI-${Math.round(r.N / 30)} (${r.N} วัน)`, fmtS(r.spi), `${esc(a.name)} · ${cs ? cs.name : 'คำนวณไม่ได้ (ฝนเป็นศูนย์เกือบทุกปี)'}`, cs?.color),
         kpi(`ฝนสะสม ${r.N} วัน`, `${fmt(r.P, 0)}<small>มม.</small>`, `ค่าปกติ ${fmt(r.normal, 0)} มม. · ${fmt(r.pon, 0)}% (${fmtS(r.dev, 0)} มม.)${cp ? ' · ' + cp.name : ''}`, cp?.color),
-        kpi('ความชื้นดินชั้นราก', `${fmt(r.root * 100, 0)}<small>%</small>`, `เปอร์เซ็นไทล์ ${fmt(r.pctRoot, 0)} · ${cr ? cr.name : '–'}`, cr?.color),
-        kpi('ความชื้นดินผิวดิน', `${fmt(r.top * 100, 0)}<small>%</small>`, `เปอร์เซ็นไทล์ ${fmt(r.pctTop, 0)} · ${ct ? ct.name : '–'}`, ct?.color),
+        kpi('ดินชั้นราก (NASA POWER)', `${fmt(r.root * 100, 0)}<small>%</small>`, `เปอร์เซ็นไทล์ ${fmt(r.pctRoot, 0)} · ${cr ? cr.name : '–'} · ${thDate(r.day)}`, cr?.color),
+        kpi('ดินผิวดิน (NASA POWER)', `${fmt(r.top * 100, 0)}<small>%</small>`, `เปอร์เซ็นไทล์ ${fmt(r.pctTop, 0)} · ${ct ? ct.name : '–'}`, ct?.color),
         kpi('วันแล้งติดต่อกัน', `${r.dry >= 999 ? '>999' : r.dry}<small>วัน</small>`, `ฝนเฉลี่ยพื้นที่ < 1 มม./วัน ถึง ${thDate(r.day, true)}`),
       ].join('');
     } else {
@@ -618,14 +855,15 @@
     const rows = state.selected.concat(others);
     const tbl = $('summary');
     if (!rows.length) { tbl.innerHTML = ''; return; }
-    tbl.innerHTML = `<thead><tr><th>พื้นที่</th><th>ประเภท</th><th class="num">พื้นที่ (ตร.กม.)</th><th class="num">ช่องกริด</th><th>วันที่ประเมิน</th><th class="num">ฝน ${winSel.value} วัน (มม.)</th><th class="num">ค่าปกติ (มม.)</th><th class="num">% ปกติ</th><th class="num">SPI</th><th>ระดับ (SPI)</th><th class="num">ดินชั้นราก (P)</th><th class="num">ดินผิวดิน (P)</th><th class="num">วันแล้ง</th></tr></thead><tbody>` +
+    tbl.innerHTML = `<thead><tr><th>พื้นที่</th><th>ประเภท</th><th class="num">พื้นที่ (ตร.กม.)</th><th class="num">ช่องกริด</th><th>วันที่ประเมิน</th><th class="num">ฝน ${winSel.value} วัน (มม.)</th><th class="num">ค่าปกติ (มม.)</th><th class="num">% ปกติ</th><th class="num">SPI</th><th>ระดับ (SPI)</th><th class="num">ดินชั้นราก (P)</th><th class="num">ดินผิวดิน (P)</th><th class="num">วันแล้ง</th><th class="num">ดิน 0–40 ซม. (P)</th><th class="num">ดิน 0–100 ซม. (P)</th><th class="num">0–40 ซม. +7 วัน (P)</th></tr></thead><tbody>` +
       rows.map((id) => {
         const x = byId.get(id), r = results.get(id), sel = state.selected.includes(id);
         const sub = x.kind === 'sub' ? ` <span class="hint">(${esc(x.parent)})</span>` : '';
         const dot = sel ? `<i style="background:${colorOf(id)}"></i>` : '<i style="background:transparent;border:1px solid var(--line)"></i>';
         return `<tr data-id="${id}" class="${id === state.active ? 'active' : ''}"><td>${dot}${esc(x.name)}${sub}</td><td>${KIND_LABEL[x.kind]}</td><td class="num">${fmt(x.km2, 0)}</td><td class="num">${cellsOf(x).length}</td>` +
-          (r ? `<td>${thDate(r.day, true)}</td><td class="num">${fmt(r.P, 0)}</td><td class="num">${fmt(r.normal, 0)}</td><td class="num">${badge('pon', r.pon)}</td><td class="num">${badge('spi', r.spi)}</td><td>${classOf('spi', r.spi)?.name || '–'}</td><td class="num">${badge('pct', r.pctRoot, '')}</td><td class="num">${badge('pct', r.pctTop, '')}</td><td class="num">${r.dry}</td>`
-            : '<td colspan="9" style="color:var(--muted)">ยังไม่คำนวณ</td>') + '</tr>';
+          (r ? `<td>${thDate(r.day, true)}</td><td class="num">${fmt(r.P, 0)}</td><td class="num">${fmt(r.normal, 0)}</td><td class="num">${badge('pon', r.pon)}</td><td class="num">${badge('spi', r.spi)}</td><td>${classOf('spi', r.spi)?.name || '–'}</td><td class="num">${badge('pct', r.pctRoot, '')}</td><td class="num">${badge('pct', r.pctTop, '')}</td><td class="num">${r.dry}</td>` +
+            (r.omE ? `<td class="num">${badge('pct', r.p40, '')}</td><td class="num">${badge('pct', r.p100, '')}</td><td class="num">${badge('pct', r.fp40, '')}</td>` : '<td class="num" colspan="3" style="color:var(--muted)">–</td>')
+            : '<td colspan="12" style="color:var(--muted)">ยังไม่คำนวณ</td>') + '</tr>';
       }).join('') + '</tbody>';
   }
   $('summary').addEventListener('click', (e) => {
@@ -710,10 +948,12 @@
     const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
     const N = +winSel.value, ref = refYears();
     const f = (v, d) => (v == null || !isFinite(v) ? '' : v.toFixed(d));
-    const rows = [['id', 'type', 'name', 'name_en_or_code', 'area_km2', 'power_cells', 'date', `rain_${N}d_mm`, 'normal_mm', 'pct_of_normal', `spi_${N}d`, 'spi_class', 'root_soil_wetness', 'root_percentile', 'top_soil_wetness', 'top_percentile', 'dry_days', 'ref_period'].join(',')];
+    const rows = [['id', 'type', 'name', 'name_en_or_code', 'area_km2', 'power_cells', 'date', `rain_${N}d_mm`, 'normal_mm', 'pct_of_normal', `spi_${N}d`, 'spi_class', 'root_soil_wetness', 'root_percentile', 'top_soil_wetness', 'top_percentile', 'dry_days', 'ref_period',
+      'om_date', 'om_source', 'om_points', 'sm_0_40cm_m3m3', 'sm_0_40cm_pct', 'sm_0_100cm_m3m3', 'sm_0_100cm_pct', 'om_fc_date', 'fc_sm_0_40cm_m3m3', 'fc_sm_0_40cm_pct', 'fc_sm_0_100cm_pct'].join(',')];
     for (const id of ids) {
       const a = byId.get(id), r = results.get(id);
-      rows.push([id, a.kind, q(a.name), q(a.en || a.code || ''), a.km2.toFixed(1), r.n, r.day, f(r.P, 1), f(r.normal, 1), f(r.pon, 1), f(r.spi, 2), q(classOf('spi', r.spi)?.name || ''), f(r.root, 3), f(r.pctRoot, 1), f(r.top, 3), f(r.pctTop, 1), r.dry, ref.join('-')].join(','));
+      rows.push([id, a.kind, q(a.name), q(a.en || a.code || ''), a.km2.toFixed(1), r.n, r.day, f(r.P, 1), f(r.normal, 1), f(r.pon, 1), f(r.spi, 2), q(classOf('spi', r.spi)?.name || ''), f(r.root, 3), f(r.pctRoot, 1), f(r.top, 3), f(r.pctTop, 1), r.dry, ref.join('-'),
+        r.omE || '', q(r.omSrc || ''), r.omPts || '', f(r.om40, 3), f(r.p40, 1), f(r.om100, 3), f(r.p100, 1), r.omF || '', f(r.f40, 3), f(r.fp40, 1), f(r.fp100, 1)].join(','));
     }
     // อนุกรมรายวัน 365 วันของพื้นที่ที่เลือก
     const selIds = state.selected.filter((id) => results.has(id) && series.has(id));

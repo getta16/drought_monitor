@@ -119,7 +119,7 @@
         <span class="status" id="status" aria-live="polite"></span>
       </div>
       <div class="calc-bar">
-        <span class="grp"><label for="d-end">ประเมิน ณ วันที่</label><input type="date" id="d-end"><button class="btn" type="button" id="d-latest" title="วันล่าสุดที่มีข้อมูลครบ (NASA POWER ล่าช้าราว 5–7 วัน)">ล่าสุด</button></span>
+        <span class="grp"><label for="d-end">ประเมิน ณ วันที่</label><input type="date" id="d-end"><button class="btn" type="button" id="d-latest" title="วันล่าสุดที่มีข้อมูลครบ (NASA POWER ล่าช้าราว 5–7 วัน)">ล่าสุด</button><button class="btn" type="button" id="d-today" title="ประเมินความชื้นดิน ณ วันนี้ (ECMWF IFS ต่อจาก ERA5-Land) · SPI ใช้วันล่าสุดที่ NASA POWER มีข้อมูล">วันนี้</button></span>
         <span class="grp"><label for="win">ช่วงสะสม</label>
           <select id="win">
             <option value="30">30 วัน (SPI-1)</option>
@@ -137,12 +137,15 @@
         </span>
         <span class="grp"><label for="map-idx">สีบนแผนที่</label>
           <select id="map-idx">
-            <option value="spi" selected>SPI</option>
-            <option value="pctRoot">ความชื้นดินชั้นราก (เปอร์เซ็นไทล์)</option>
-            <option value="pctTop">ความชื้นดินผิวดิน (เปอร์เซ็นไทล์)</option>
+            <option value="om40" selected>ความชื้นดิน 0–40 ซม. ERA5-Land (เปอร์เซ็นไทล์)</option>
+            <option value="om100">ความชื้นดิน 0–100 ซม. ERA5-Land (เปอร์เซ็นไทล์)</option>
+            <option value="spi">SPI</option>
+            <option value="pctRoot">ดินชั้นราก NASA POWER (เปอร์เซ็นไทล์)</option>
+            <option value="pctTop">ดินผิวดิน NASA POWER (เปอร์เซ็นไทล์)</option>
             <option value="pon">ฝน % ของค่าปกติ</option>
           </select>
         </span>
+        <label class="grp" title="ความชื้นดิน 0–40 / 0–100 ซม. จาก ERA5-Land 0.1° และพยากรณ์ ECMWF IFS ผ่าน Open-Meteo (ใช้โควตาฟรี 10,000 calls/วัน)"><input type="checkbox" id="om-on" checked>ความชื้นดิน ERA5-Land (Open-Meteo)</label>
         <button class="btn primary" type="button" id="calc">คำนวณพื้นที่ที่เลือก</button>
         <button class="btn" type="button" id="calc-all" title="คำนวณทุกพื้นที่ของประเภทที่กรองอยู่ แล้วระบายสีทั้งแผนที่">คำนวณทุกพื้นที่ของประเภทนี้</button>
         <button class="btn" type="button" id="csv" disabled>ดาวน์โหลด CSV</button>
@@ -165,8 +168,9 @@
       <p class="hint"><b>วิธีคำนวณ</b> · ดึงข้อมูลรายวันจาก <b>NASA POWER</b> (ฝน PRECTOTCORR และความชื้นในดิน GWETROOT/GWETTOP จาก MERRA-2/GEOS-IT กริด 0.5°×0.625°) ทุกช่องกริดที่ทับขอบเขต แล้วเฉลี่ยถ่วงตามสัดส่วนพื้นที่ของช่องที่อยู่ในขอบเขต ·
         <b>SPI</b>: ฝนสะสม N วันสิ้นสุดวันประเมิน เทียบกับฝนสะสมช่วงเดียวกันของทุกปีในช่วงค่าปกติ ปรับเข้าการแจกแจงแกมมา (รวมโอกาสฝนเป็นศูนย์) แล้วแปลงเป็นค่ามาตรฐาน (McKee et al., 1993) ·
         <b>เปอร์เซ็นไทล์ความชื้นดิน</b>: เทียบค่าวันประเมินกับค่าช่วง ±7 วันของวันเดียวกันทุกปีในช่วงค่าปกติ แบ่งระดับแบบ U.S. Drought Monitor (D0 ≤30, D1 ≤20, D2 ≤10, D3 ≤5, D4 ≤2) ·
+        <b>ความชื้นดิน 0–40 / 0–100 ซม. (Open-Meteo)</b>: ค่าเฉลี่ยรายวันชั้น 0–7, 7–28, 28–100 ซม. จาก ERA5-Land (0.1° ≈ 11 กม.) รวมถ่วงความหนาเป็น 0–40 และ 0–100 ซม. (ความลึกเดียวกับชั้นของ Windy) เฉลี่ยถ่วงพื้นที่จากจุดตัวแทนไม่เกิน 6 จุดต่อพื้นที่ (3 หรือ 1 จุดเมื่อคำนวณทั้งประเภท) แล้วเทียบเปอร์เซ็นไทล์กับช่วง ±7 วันของวันเดียวกันทุกปีในช่วงค่าปกติ · ERA5-Land ล่าช้าราว 5–6 วัน ช่วงหลังจากนั้นและพยากรณ์ 7 วันใช้ ECMWF IFS ที่ปรับไบแอสให้ต่อกับ ERA5-Land · แนวโน้ม +7 วันเทียบกับค่าปกติรอบวันประเมิน · ค่าปกติที่ดึงแล้วจำไว้ในเบราว์เซอร์ (localStorage) · ค่าใกล้เคียงแต่ไม่เท่ากับ Windy (CzechGlobe ใช้แบบจำลองดินของตัวเอง) ·
         <b>วันแล้งติดต่อกัน</b>: จำนวนวันล่าสุดที่ฝนเฉลี่ยเชิงพื้นที่ &lt; 1 มม. · ข้อมูลที่ดึงแล้วจำไว้ในหน้าเว็บ เปลี่ยนวันที่/ช่วงสะสมไม่ต้องดึงใหม่</p>
-      <p class="hint">ที่มา: <a href="https://power.larc.nasa.gov/" target="_blank" rel="noopener">NASA POWER</a> · แผนที่ <a href="https://www.windy.com/" target="_blank" rel="noopener">Windy</a> (ชั้นความแล้ง CzechGlobe) · <a href="https://zoom.earth/" target="_blank" rel="noopener">Zoom Earth</a> · ขอบเขตลุ่มน้ำหลัก/ลุ่มน้ำย่อย สทนช. (ONWR) · ขอบเขตจังหวัด</p>
+      <p class="hint">ที่มา: <a href="https://power.larc.nasa.gov/" target="_blank" rel="noopener">NASA POWER</a> · <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (ERA5-Land: Copernicus Climate Change Service; ECMWF IFS, CC BY 4.0) · แผนที่ <a href="https://www.windy.com/" target="_blank" rel="noopener">Windy</a> (ชั้นความแล้ง CzechGlobe) · <a href="https://zoom.earth/" target="_blank" rel="noopener">Zoom Earth</a> · ขอบเขตลุ่มน้ำหลัก/ลุ่มน้ำย่อย สทนช. (ONWR) · ขอบเขตจังหวัด</p>
     </section>
   </main>
 
